@@ -17,8 +17,10 @@ en la base de datos cuando vuelva la conexión).
 
 import json
 import os
+import sys
 import threading
 import time
+import traceback
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -219,6 +221,12 @@ def _marcar_offline(error):
     estado["ultimo_intento"] = time.time()
 
 
+def _avisar(mensaje):
+    # sirve para ver el detalle real en los logs de Streamlit Cloud ("Manage app"),
+    # donde los mensajes de error de la app aparecen censurados
+    print(f"[db] {mensaje}", file=sys.stderr, flush=True)
+
+
 def _conectar():
     estado = _estado()
     if estado["conn"] is not None:
@@ -240,7 +248,9 @@ def _conectar():
             s.commit()
     except Exception as e:
         estado["conn"] = None
-        estado["error"] = e
+        estado["error"] = f"{type(e).__name__}: {e}".replace("\n", " ")[:500]
+        _avisar(f"sin conexion, se usa el respaldo local -> {estado['error']}")
+        _avisar(traceback.format_exc(limit=4))
         return None
 
     estado["conn"] = conn
@@ -341,6 +351,8 @@ def _sincronizar():
         return store
     except Exception as e:
         _marcar_offline(e)
+        _avisar(f"error al sincronizar con la base de datos -> {type(e).__name__}: {e}".replace("\n", " ")[:500])
+        _avisar(traceback.format_exc(limit=4))
         return None
 
 
@@ -359,7 +371,70 @@ def get_connection():
 
 
 def is_online():
-    return _conectar() is not None
+    """True si hay conexión a la base de datos. Nunca lanza: si algo falla, es modo sin conexión."""
+    try:
+        return _conectar() is not None
+    except Exception as e:  # p. ej. una versión de Streamlit más antigua de la esperada
+        _estado()["error"] = f"{type(e).__name__}: {e}".replace("\n", " ")[:500]
+        _avisar("no se pudo comprobar la conexion -> " + _estado()["error"])
+        _avisar(traceback.format_exc(limit=4))
+        return False
+
+
+def _parchear_streamlit():
+    """Hace que la app arranque aunque falte algún detalle de la versión de Streamlit.
+
+    Streamlit Community Cloud instala las dependencias en cada redespliegue y, según el
+    momento, puede quedar una versión que no reconozca el nombre de conexión del secreto
+    (`connections.db`) o que se comporte distinto al crear la conexión. Aquí se rellena ese
+    hueco para que la app siga funcionando con el respaldo local en vez de romperse.
+    """
+    try:
+        from streamlit.runtime import secrets as st_secrets
+
+        original = st_secrets.Secrets._parse
+
+        def _parse(self):
+            datos = original(self)
+            if not isinstance(datos, dict) or "connections" in datos:
+                return datos
+
+            # algunas versiones pasan el valor del secreto también a la sección raíz
+            if isinstance(datos.get("db"), dict):
+                return {**datos, "connections": {"db": datos["db"]}}
+
+            # y otras directamente usan "url"/"type" en la raíz
+            if isinstance(datos.get("url"), str):
+                conexion = {"url": datos["url"]}
+                if isinstance(datos.get("type"), str):
+                    conexion["type"] = datos["type"]
+                return {**datos, "connections": {"db": conexion}}
+
+            return datos
+
+        st_secrets.Secrets._parse = _parse
+    except Exception:
+        pass
+
+    if getattr(st, "connection", None):
+        return
+
+    try:
+        from streamlit.connections import SQLConnection
+
+        def connection(name, type=None, **kwargs):
+            if type not in (None, "sql"):
+                raise ValueError(f"Tipo de conexión no soportado: {type!r}")
+            conn = st.cache_resource(show_spinner=False)(lambda: SQLConnection(name, **kwargs))()
+            conn.connect()
+            return conn
+
+        st.connection = connection
+    except Exception:
+        pass
+
+
+_parchear_streamlit()
 
 
 def error_conexion():
