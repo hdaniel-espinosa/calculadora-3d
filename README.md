@@ -1,6 +1,6 @@
 # Cotizador de Impresión 3D
 
-App en [Streamlit](https://streamlit.io) para generar cotizaciones de impresión 3D (pensada para una Bambu Lab A1). La configuración de costos y el historial de cotizaciones se guardan en una **base de datos Postgres** (recomendado: [Supabase](https://supabase.com), plan gratuito).
+App en [Streamlit](https://streamlit.io) para generar cotizaciones de impresión 3D (pensada para una Bambu Lab A1). La configuración de costos y el historial de cotizaciones se guardan en una **base de datos Postgres** (recomendado: [Supabase](https://supabase.com), plan gratuito) y, si la base no está disponible, la app **sigue funcionando sin conexión** con un respaldo local que mantiene la última configuración usada.
 
 **App en vivo:** https://calculadora-3d-impresion.streamlit.app/
 **Repositorio:** https://github.com/hdaniel-espinosa/calculadora-3d
@@ -18,20 +18,37 @@ App en [Streamlit](https://streamlit.io) para generar cotizaciones de impresión
 9. **Precio final** = el anterior según la plataforma elegida, redondeado hacia arriba al múltiplo configurado (por defecto $10)
 10. Los totales del pedido multiplican por la **cantidad**.
 
-Todos estos parámetros se ajustan desde el panel **⚙ Configuración de costos** dentro de la app, y quedan guardados en la base de datos para la próxima vez que la abras (o para cualquier otra persona que la use).
+Todos estos parámetros se ajustan desde el panel **⚙ Configuración de costos** dentro de la app, y quedan guardados en la base de datos (o en el respaldo local si no hay conexión) para la próxima vez que la abras (o para cualquier otra persona que la use).
+
+## Modo sin conexión
+
+La app **no necesita que la base de datos esté siempre conectada**. Detrás de `db.py` hay dos modos que se alternan automáticamente:
+
+- **Con conexión**: la configuración, los materiales y el historial se guardan en Postgres y quedan compartidos entre todos los que usen la app (como siempre).
+- **Sin conexión** (base caída, sin internet o sin secreto configurado): la app sigue funcionando normalmente usando un respaldo local en `data/local_store.json`, que arranca con la **última configuración usada**. En la parte superior aparece un aviso 📴 indicando que estás en modo local.
+
+Cómo se comporta cada operación:
+
+- **Guardar configuración / materiales**: se guarda primero en el respaldo local y, si hay conexión, se sube a la base de datos en ese momento. Si la base estaba caída, queda marcado como pendiente.
+- **Guardar cotizaciones**: igual — si no hay conexión quedan en el respaldo local (en el historial local se ven con un id negativo) y se suben después.
+- **Al volver la conexión**: la app reintenta sola (cada ~45 segundos, sin necesidad de reiniciar nada) y sincroniza todo lo pendiente hacia la base de datos. **Los cambios hechos sin conexión son los que prevalecen** (por ejemplo, si editaste la configuración con la base caída, esa versión es la que se sube).
+- **Borrar cotizaciones o historial sin conexión**: también queda pendiente y se aplica cuando vuelva la conexión.
+
+El respaldo local es un archivo JSON ( `data/local_store.json`, ignorado por git) — si quieres, puedes inspeccionarlo o editarlos a mano con la app apagada.
 
 ## Estructura
 
 ```
 streamlit_app.py           interfaz y lógica de cálculo
-db.py                       esquema y acceso a la base de datos (SQLAlchemy)
+db.py                       acceso a datos: base de datos + respaldo local en JSON
+data/local_store.json       respaldo local (se crea solo, no se sube a git)
 requirements.txt            dependencias
 .streamlit/secrets.toml.example   formato del secreto de conexión a la base de datos
 ```
 
 ## Base de datos
 
-Se usan tres tablas, creadas automáticamente por la app la primera vez que corre (`db.get_connection()` llama a `metadata.create_all`, no hay que ejecutar SQL a mano):
+Se usan tres tablas, creadas automáticamente por la app la primera vez que corre (al conectarse, `db.get_connection()` llama a `metadata.create_all`, no hay que ejecutar SQL a mano):
 
 - `configuracion` — una sola fila con los parámetros generales (peso de rollo, costo eléctrico, mano de obra, margen, comisión, tasa de fallos, redondeo, etc.)
 - `materiales` — nombre y precio por rollo de cada material.
@@ -59,11 +76,13 @@ pip install -r requirements.txt
 streamlit run streamlit_app.py
 ```
 
+Puede correr **sin ninguna base de datos configurada**: arranca en modo local con el respaldo en `data/local_store.json` y carga la última configuración usada. Si más adelante configuras el secreto de la base de datos, los datos locales se suben solos.
+
 ## Despliegue
 
 La app ya está conectada a Streamlit Community Cloud: cada `git push` a `main` la vuelve a desplegar automáticamente en 1-2 minutos. Si la app no se usa por un tiempo, Streamlit la "duerme"; el primer visitante después de eso espera unos segundos mientras despierta — es normal.
 
 ## Notas
 
-- El plan gratuito de Supabase pausa el proyecto tras ~1 semana sin actividad; basta con abrir el dashboard de Supabase para reactivarlo si eso llega a pasar.
+- El plan gratuito de Supabase pausa el proyecto tras ~1 semana sin actividad; basta con abrir el dashboard de Supabase para reactivarlo. Mientras tanto, **la app no se rompe**: sigue funcionando en modo local con la última configuración y sincroniza lo pendiente cuando la base vuelve.
 - Todas las personas que usan la app comparten la misma configuración e historial (no hay usuarios ni sesiones separadas). Si necesitas historiales por persona o por negocio, habría que agregar autenticación — no incluido en esta versión.

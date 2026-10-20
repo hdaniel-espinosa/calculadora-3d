@@ -3,3 +3,4 @@ Thumbs.db
 .streamlit/secrets.toml
 *.db
 __pycache__/
+data/local_store.json

@@ -10,20 +10,25 @@ from pdf_generator import build_quote_pdf
 
 st.set_page_config(page_title="Cotizador de Impresión 3D", page_icon="🖨️", layout="wide")
 
-try:
-    db.get_connection()
-except Exception as e:
-    st.error(
-        "**No se pudo conectar a la base de datos.**\n\n"
-        "Configura el secreto de conexión en Streamlit Cloud "
-        "(⋮ → Settings → Secrets) con el siguiente formato:\n\n"
-        '```toml\n[connections.db]\nurl = "postgresql+psycopg://usuario:password@host:5432/postgres"\n```\n\n'
-        "Usa la cadena de conexión de tu proyecto de Supabase "
-        "(Project Settings → Database → Connection string → URI), agregando `+psycopg` "
-        "después de `postgresql` como se muestra arriba."
+if not db.is_online():
+    st.info(
+        "📴 **Sin conexión a la base de datos** — la app sigue funcionando con el respaldo "
+        "local (`data/local_store.json`) y mantiene la última configuración que se usó. "
+        "Todo lo que guardes ahora se sube a la base de datos automáticamente cuando vuelva "
+        "la conexión."
     )
-    st.caption(f"Detalle técnico: {e}")
-    st.stop()
+    with st.expander("¿Cómo vuelvo a conectar la base de datos?"):
+        st.markdown(
+            "Configura (o revisa) el secreto de conexión en Streamlit Cloud "
+            "(⋮ → Settings → Secrets) con el siguiente formato:\n\n"
+            '```toml\n[connections.db]\nurl = "postgresql+psycopg://usuario:password@host:5432/postgres"\n```\n\n'
+            "Usa la cadena de conexión de tu proyecto de Supabase "
+            "(Project Settings → Database → Connection string → URI), agregando `+psycopg` "
+            "después de `postgresql` como se muestra arriba. La app reintenta la conexión "
+            "sola cada ~45 segundos; no hace falta reiniciar nada."
+        )
+        if db.error_conexion():
+            st.caption(f"Detalle técnico del último intento: {db.error_conexion()}")
 
 
 def ceil_to_multiple(value, multiple):
@@ -116,7 +121,7 @@ st.session_state.setdefault("horas_postproceso", 0)
 st.session_state.setdefault("minutos_postproceso", 0)
 
 st.title("🖨️ Cotizador de Impresión 3D")
-st.caption("Bambu Lab A1 — cotizaciones y configuración guardadas en base de datos")
+st.caption(f"Bambu Lab A1 — datos guardados en {db.destino()}")
 
 with st.expander("⚙ Configuración de costos"):
     st.markdown("**Materiales (precio por rollo de 1 kg)**")
@@ -164,7 +169,7 @@ with st.expander("⚙ Configuración de costos"):
                     "redondeo": redondeo,
                 }
             )
-            st.success("Configuración guardada en la base de datos.")
+            st.success(f"Configuración guardada en {db.destino()}.")
             st.rerun()
     with b2:
         if st.button("Restaurar valores por defecto"):
@@ -376,7 +381,7 @@ with col_result:
                     "ganancia_total": round(r["ganancia_total_pedido"], 2),
                 }
             )
-            st.success("Cotización guardada en la base de datos.")
+            st.success(f"Cotización guardada en {db.destino()}.")
             st.rerun()
 
 placas_actuales = st.session_state.get("_placas_actual")
