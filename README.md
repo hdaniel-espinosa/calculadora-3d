@@ -20,6 +20,16 @@ App en [Streamlit](https://streamlit.io) para generar cotizaciones de impresión
 
 Todos estos parámetros se ajustan desde el panel **⚙ Configuración de costos** dentro de la app, y quedan guardados en la base de datos (o en el respaldo local si no hay conexión) para la próxima vez que la abras (o para cualquier otra persona que la use).
 
+## Varias placas y material por placa
+
+Cuando cargas un archivo laminado de Bambu Studio (`.gcode` o `.gcode.3mf`) que tiene **más de una placa**, la app muestra un resumen con todas las placas y te deja elegir el **material de cada una por separado** en la columna **Material** de la tabla:
+
+- Cada placa puede usar un material distinto (por ejemplo, PLA en una y PETG en otra).
+- El **precio unitario** de cada placa y el **precio total** se recalculan con el material elegido, y se muestra un desglose de gramos por tipo de material.
+- La elección se mantiene al cambiar de placa, al ajustar el formulario o al recargar la página; se reinicia al subir un archivo nuevo.
+- Al elegir una placa para cargarla en el formulario (radio **Elige qué placa cargar**), el selector principal de **Material** se abre con el material asignado a esa placa, y si lo cambias ahí también se actualiza en el resumen.
+- Para archivos de **una sola placa** se sigue usando únicamente el selector principal de material.
+
 ## Modo sin conexión
 
 La app **no necesita que la base de datos esté siempre conectada**. Detrás de `db.py` hay dos modos que se alternan automáticamente:

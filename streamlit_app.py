@@ -88,6 +88,15 @@ def money(v):
     return f"${v:,.2f}"
 
 
+def format_horas(horas):
+    h = int(horas)
+    m = round((horas - h) * 60)
+    if m == 60:
+        h += 1
+        m = 0
+    return f"{h}h {m}min"
+
+
 def build_quote_text(inp, r):
     lines = [
         "COTIZACIÓN DE IMPRESIÓN 3D",
@@ -183,7 +192,29 @@ with col_form:
     st.subheader("Datos de la pieza")
     nombre_modelo = st.text_input("Nombre del modelo", placeholder="Ej. Soporte para celular")
     nombres_materiales = [m["nombre"] for m in materiales] or ["(sin materiales)"]
-    material = st.selectbox("Material", nombres_materiales)
+
+    # permite cambiar el material del selector desde otra parte de la app (p. ej. al cargar
+    # una placa de un archivo: se abre con el material que le asignaste en el resumen)
+    material_pendiente = st.session_state.pop("_material_pendiente", None)
+    if material_pendiente in nombres_materiales:
+        st.session_state["material_input"] = material_pendiente
+    st.session_state.setdefault("material_input", nombres_materiales[0])
+    if st.session_state["material_input"] not in nombres_materiales:
+        st.session_state["material_input"] = nombres_materiales[0]
+    material = st.selectbox("Material", nombres_materiales, key="material_input")
+
+    # si cambias el material a mano, se refleja en la placa que está cargada en el formulario
+    _placa_cargada_actual = st.session_state.get("_placa_cargada")
+    _mapa_actual = st.session_state.setdefault("_materiales_placas", {})
+    if (
+        _placa_cargada_actual is not None
+        and st.session_state.get("_ultimo_material_selector") not in (None, material)
+    ):
+        _mapa_actual[_placa_cargada_actual] = material
+        # el resumen todavía no se dibujó en esta pasada: se descarta su estado para que
+        # muestre el material nuevo (si no, una edición anterior de la tabla podría revertirlo)
+        st.session_state.pop("materiales_placas_editor", None)
+    st.session_state["_ultimo_material_selector"] = material
 
     with st.expander("📄 Cargar archivo laminado de Bambu Studio (opcional)"):
         st.caption(
@@ -196,6 +227,10 @@ with col_form:
         )
         if archivo_laminado is None:
             st.session_state["_placas_actual"] = None
+            st.session_state["_archivo_base"] = None
+            st.session_state["_materiales_placas"] = {}
+            st.session_state["_placa_cargada"] = None
+            st.session_state.pop("materiales_placas_editor", None)
         else:
             try:
                 placas = parse_bambu_file(archivo_laminado)
@@ -233,6 +268,12 @@ with col_form:
                 base_huella = getattr(archivo_laminado, "file_id", None) or f"{archivo_laminado.name}:{archivo_laminado.size}"
                 huella = f"{base_huella}:{plate_idx}"
 
+                # archivo nuevo: cada placa vuelve a arrancar con el material del selector
+                if st.session_state.get("_archivo_base") != base_huella:
+                    st.session_state["_archivo_base"] = base_huella
+                    st.session_state["_materiales_placas"] = {}
+                    st.session_state.pop("materiales_placas_editor", None)
+
                 if st.session_state.get("_archivo_procesado") != huella:
                     resumen = []
                     if "peso_total_g" in datos_detectados:
@@ -248,6 +289,12 @@ with col_form:
                     if "purga_g" in datos_detectados:
                         st.session_state["purga_ams_input"] = round(datos_detectados["purga_g"], 2)
                         resumen.append(f"purga detectada: {datos_detectados['purga_g']:.2f} g")
+                    # la placa cargada usa el material que se le asignó en el resumen
+                    placa_idx = datos_detectados.get("index", plate_idx + 1)
+                    st.session_state["_placa_cargada"] = placa_idx
+                    material_placa = (st.session_state.get("_materiales_placas") or {}).get(placa_idx)
+                    if material_placa in nombres_materiales:
+                        st.session_state["_material_pendiente"] = material_placa
                     st.session_state["_archivo_resumen"] = " · ".join(resumen)
                     st.session_state["_archivo_procesado"] = huella
                     st.rerun()
@@ -389,20 +436,24 @@ if placas_actuales and len(placas_actuales) > 1:
     st.divider()
     st.subheader("🗂️ Resumen de todas las placas del archivo")
     st.caption(
-        "Precio estimado por placa con el material y la plataforma elegidos arriba. No incluye "
-        "purga AMS extra ni tiempo de postprocesado (esos se ajustan al elegir una placa para cargarla "
-        "al formulario, arriba)."
+        "Elige el material de cada placa en la columna **Material** (puede ser distinto en cada "
+        "una): el precio por placa y el total se recalculan con el material elegido. No incluye "
+        "purga AMS extra ni tiempo de postprocesado (esos se ajustan al elegir una placa para "
+        "cargarla al formulario, arriba)."
     )
 
-    filas_resumen = []
-    total_peso = 0.0
-    total_horas = 0.0
-    total_precio = 0.0
-    for i, p in enumerate(placas_actuales):
-        peso_p = p.get("peso_total_g", 0.0)
-        horas_p = p.get("horas", 0.0)
+    mapa_materiales = st.session_state.setdefault("_materiales_placas", {})
+    opciones_material = list(dict.fromkeys(nombres_materiales))
+
+    def _material_de_placa(indice):
+        material_placa = mapa_materiales.get(indice, material)
+        return material_placa if material_placa in opciones_material else material
+
+    def _cotizar_placa(p, material_placa):
+        peso_p = float(p.get("peso_total_g", 0.0) or 0.0)
+        horas_p = float(p.get("horas", 0.0) or 0.0)
         inp_p = {
-            "material": material,
+            "material": material_placa,
             "peso_pieza": peso_p,
             "purga_ams": p.get("purga_g", 0.0),
             "horas": horas_p,
@@ -410,29 +461,86 @@ if placas_actuales and len(placas_actuales) > 1:
             "cantidad": 1,
             "plataforma": plataforma,
         }
-        r_p = calcular(inp_p, cfg, materiales)
-        h_p = int(horas_p)
-        m_p = round((horas_p - h_p) * 60)
-        filas_resumen.append(
+        return calcular(inp_p, cfg, materiales), peso_p, horas_p
+
+    filas_editor = []
+    for i, p in enumerate(placas_actuales):
+        indice = p.get("index", i + 1)
+        material_placa = _material_de_placa(indice)
+        r_p, peso_p, horas_p = _cotizar_placa(p, material_placa)
+        filas_editor.append(
             {
-                "Placa": p.get("index", i + 1),
+                "Placa": indice,
+                "Material": material_placa,
                 "Material (g)": round(peso_p, 2),
-                "Tiempo": f"{h_p}h {m_p}min",
+                "Tiempo": format_horas(horas_p),
                 "Precio unitario": money(r_p["precio_redondeado"]),
             }
         )
+
+    editado = st.data_editor(
+        pd.DataFrame(filas_editor),
+        hide_index=True,
+        use_container_width=True,
+        key="materiales_placas_editor",
+        disabled=["Placa", "Material (g)", "Tiempo", "Precio unitario"],
+        column_config={
+            "Placa": st.column_config.NumberColumn("Placa", width="small"),
+            "Material": st.column_config.SelectboxColumn(
+                "Material", options=opciones_material, required=True
+            ),
+            "Material (g)": st.column_config.NumberColumn("Material (g)", format="%.2f g"),
+            "Tiempo": st.column_config.TextColumn("Tiempo"),
+            "Precio unitario": st.column_config.TextColumn("Precio unitario"),
+        },
+    )
+
+    hubo_cambios = False
+    for fila, base in zip(editado.to_dict("records"), filas_editor):
+        indice = int(fila["Placa"])
+        nuevo_material = fila.get("Material")
+        # solo se guardan los cambios reales hechos en la tabla (no los valores por defecto)
+        if nuevo_material and nuevo_material != base["Material"]:
+            mapa_materiales[indice] = nuevo_material
+            hubo_cambios = True
+    if hubo_cambios:
+        st.session_state["_materiales_placas"] = mapa_materiales
+        # si la placa cambiada es la que está en el formulario, el selector la acompaña
+        placa_cargada = st.session_state.get("_placa_cargada")
+        if placa_cargada in mapa_materiales:
+            st.session_state["_material_pendiente"] = mapa_materiales[placa_cargada]
+        st.rerun()
+
+    total_peso = 0.0
+    total_horas = 0.0
+    total_precio = 0.0
+    peso_por_material = {}
+    for i, p in enumerate(placas_actuales):
+        indice = p.get("index", i + 1)
+        material_placa = _material_de_placa(indice)
+        r_p, peso_p, horas_p = _cotizar_placa(p, material_placa)
         total_peso += peso_p
         total_horas += horas_p
         total_precio += r_p["precio_redondeado"]
-
-    st.dataframe(pd.DataFrame(filas_resumen), hide_index=True, use_container_width=True)
+        peso_por_material[material_placa] = peso_por_material.get(material_placa, 0.0) + peso_p
 
     th = int(total_horas)
     tm = round((total_horas - th) * 60)
+    if tm == 60:
+        th += 1
+        tm = 0
     c1, c2, c3 = st.columns(3)
     c1.metric("Material total", f"{total_peso:.2f} g")
     c2.metric("Tiempo total", f"{th}h {tm}min")
     c3.metric("Precio total (todas las placas)", money(total_precio))
+
+    if len(peso_por_material) > 1:
+        st.caption(
+            "Material por tipo — "
+            + " · ".join(
+                f"{nombre}: {gramos:.2f} g" for nombre, gramos in peso_por_material.items()
+            )
+        )
 
 st.divider()
 st.subheader("📋 Historial de cotizaciones")
